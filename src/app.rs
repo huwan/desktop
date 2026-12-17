@@ -3106,7 +3106,7 @@ impl Nimbra {
     /// window is drawn; moving it by this much in advance keeps it in step with the slide.
     fn pane_lead(&self) -> f32 {
         let (now, end) = self.pane_layout();
-        if (now - end).abs() < 0.5 {
+        if !crate::webview::placed_a_frame_ahead() || (now - end).abs() < 0.5 {
             return 0.;
         }
         self.pane_layout_at(self.frame_interval.get()).0 - now
