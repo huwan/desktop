@@ -978,7 +978,7 @@ impl Nimbra {
             .get(self.selected)
             .filter(|_| self.original_on() && !self.reader_waits())
         else {
-            self.mail_views.clear();
+            self.mail_views.clear_in(window);
             return;
         };
         let thread = self.original_thread(mail);
@@ -5928,6 +5928,12 @@ pub(super) fn email_frame(
                         if opening || has_under || letting_go {
                             window.request_animation_frame();
                         }
+                        // The part of it on screen, for its sharp picture (`take_snapshots`).
+                        let seen = window.content_mask().bounds.intersect(&bounds);
+                        slot.saw(
+                            f32::from(seen.origin.y - bounds.origin.y),
+                            f32::from(seen.size.height),
+                        );
                         // Its picture is drawn from this frame; the view steps aside
                         // from the next (`Slot::stand_in`), which is asked for.
                         let aside = slot.stand_in(stand_in);
