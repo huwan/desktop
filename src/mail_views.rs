@@ -114,9 +114,10 @@ pub enum Event {
     Found(u64, f32),
     /// A picture of that view's email, read, at the width and height it was taken at.
     Snapshot(u64, Option<Arc<RenderImage>>, f32, f32),
-    /// A sharp picture of part of that view's email (`Band`): the picture, the email's
-    /// width and height it was taken at, and the part's top and height, in points.
-    Band(u64, Option<Arc<RenderImage>>, f32, f32, f32, f32),
+    /// A sharp picture of part of that view's email (`Band`): the round of its pictures
+    /// it was asked in (`Slot::band_round`), the picture, the email's width and height it
+    /// was taken at, and the part's top and height, in points.
+    Band(u64, u64, Option<Arc<RenderImage>>, f32, f32, f32, f32),
     /// The process drawing that view's page has gone: it is blank until made again.
     Ended(u64),
     /// The reader asked for that view's email again (`Slot::retry`).
@@ -264,6 +265,8 @@ pub struct Slot {
     band: std::cell::RefCell<Option<Band>>,
     /// A picture of that part is on its way.
     band_snapping: Cell<bool>,
+    /// Counts its pictures let go: one of a part taken before is of an old page.
+    band_round: Cell<u64>,
     /// Last time's picture of it, drawn in its place until it has loaded (`FirstLook`):
     /// the picture, the width it was taken at and how much of the email it shows.
     first_look: std::cell::RefCell<Option<(Arc<RenderImage>, f32, f32)>>,
@@ -338,6 +341,7 @@ impl Slot {
 
     /// Lets the picture of its sharp part go.
     fn drop_band(&self) {
+        self.band_round.set(self.band_round.get() + 1);
         if let Some(old) = self.band.borrow_mut().take() {
             self.dropped.borrow_mut().push(old.image);
         }
@@ -489,14 +493,18 @@ impl Slot {
         (from + (height - from) * eased, true)
     }
 
+    /// Notes the part of the email on screen: from `top` (points from its top), `tall`
+    /// high. Also while its picture stands in, so that the part is known once it stops.
+    pub fn saw(&self, top: f32, tall: f32) {
+        if tall > 0. {
+            self.seen.set(Some((top, tall)));
+        }
+    }
+
     /// Puts the email at `full` (window points), shown inside `clip`. A new width asks for
     /// its height again.
     pub fn place(&self, full: (f32, f32, f32, f32), clip: (f32, f32, f32, f32)) {
         self.view.place(full, clip);
-        // Not while its picture stands in, set aside with nothing to show.
-        if clip.2 > 0. && clip.3 > 0. {
-            self.seen.set(Some((clip.1 - full.1, clip.3)));
-        }
         self.placed.set(true);
         self.column.set(full.2);
         if (self.width.replace(full.2) - full.2).abs() > 0.5 {
@@ -779,6 +787,7 @@ impl MailViews {
                         seen: Cell::new(None),
                         band: std::cell::RefCell::new(None),
                         band_snapping: Cell::new(false),
+                        band_round: Cell::new(0),
                         first_look: std::cell::RefCell::new(None),
                         first_under: Cell::new(None),
                         held: Cell::new(false),
@@ -999,12 +1008,13 @@ impl MailViews {
                 });
                 true
             }
-            Event::Band(id, picture, width, height, top, tall) => {
+            Event::Band(id, round, picture, width, height, top, tall) => {
                 let Some(slot) = self.slots.values().find(|s| s.id == id) else {
                     return false;
                 };
                 slot.band_snapping.set(false);
-                let Some(picture) = picture else {
+                // Of a page since let go (another theme, images let in).
+                let Some(picture) = picture.filter(|_| round == slot.band_round.get()) else {
                     return false;
                 };
                 slot.drop_band();
@@ -1140,7 +1150,7 @@ impl MailViews {
                 continue;
             }
             slot.band_snapping.set(true);
-            let (id, tell) = (slot.id, slot.tell.clone());
+            let (id, round, tell) = (slot.id, slot.band_round.get(), slot.tell.clone());
             slot.view.snapshot_part(top, tall, move |bytes| {
                 let tell = tell.clone();
                 std::thread::spawn(move || {
@@ -1149,7 +1159,8 @@ impl MailViews {
                         .and_then(|bytes| picture(bytes, width * scale));
                     drop(bytes);
                     crate::memory::settle();
-                    let _ = tell.unbounded_send(Event::Band(id, image, width, height, top, tall));
+                    let _ = tell
+                        .unbounded_send(Event::Band(id, round, image, width, height, top, tall));
                 });
             });
         }
@@ -1278,6 +1289,15 @@ impl MailViews {
         self.slots.clear();
         self.left.clear();
         self.restarts.clear();
+    }
+
+    /// `clear`, and lets the emails' pictures go now: no `sync` comes to do it while the
+    /// emails are not shown.
+    pub fn clear_in(&mut self, window: &mut gpui::Window) {
+        self.clear();
+        for image in self.dropped.borrow_mut().drain(..) {
+            let _ = window.drop_image(image);
+        }
     }
 
     /// Takes the keyboard from the email that has it, for the app's own view.
