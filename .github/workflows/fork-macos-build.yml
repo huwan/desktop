@@ -1,0 +1,35 @@
+name: Fork macOS build
+on:
+  push:
+    branches: [ci/**]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: GPUI patch
+        run: scripts/gpui-patch.sh sync
+      - name: Tests
+        run: cargo test mail_views
+      - name: Clippy
+        run: cargo clippy --all-targets
+      - name: Bundle (unsigned)
+        env:
+          NIMBRA_SKIP_SIGN: "1"
+        run: |
+          ./scripts/bundle-macos.sh
+          tar -czf nimbra-app.tar.gz -C target/bundle Nimbra.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nimbra-app
+          path: nimbra-app.tar.gz
+          retention-days: 3

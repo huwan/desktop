@@ -574,8 +574,13 @@ fn sample_threads() -> Vec<Mail> {
                 ],
                 ..Header::default()
             };
-            m.body = rich::from_html(SAMPLE_HTML).into();
-            m.html = Some(SAMPLE_HTML.into());
+            // Test build only: NIMBRA_SAMPLE_HTML=<file> swaps in another email.
+            let html = std::env::var("NIMBRA_SAMPLE_HTML")
+                .ok()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .unwrap_or_else(|| SAMPLE_HTML.to_string());
+            m.body = rich::from_html(&html).into();
+            m.html = Some(html.into());
             m
         },
         {
