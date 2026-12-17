@@ -360,8 +360,20 @@ impl HtmlView {
 
     /// A picture of the page's top `height` points, at the screen's pixels (`snapshot`
     /// takes all of it).
-    #[allow(unexpected_cfgs)] // emitted by the objc crate's macros
     pub fn snapshot_top(&self, height: f32, answer: impl Fn(Option<Vec<u8>>) + 'static) {
+        self.snapshot_part(0., height, answer);
+    }
+
+    /// A picture of `height` points of the page from `from` down, at the screen's pixels:
+    /// the part of a long email on screen and around it, sharp while it moves where the
+    /// whole email's picture is taken at one pixel per point (`mail_views::Band`).
+    #[allow(unexpected_cfgs)] // emitted by the objc crate's macros
+    pub fn snapshot_part(
+        &self,
+        from: f32,
+        height: f32,
+        answer: impl Fn(Option<Vec<u8>>) + 'static,
+    ) {
         use objc::runtime::Object;
         use objc::{class, msg_send, sel, sel_impl};
         use wry::WebViewExtMacOS as _;
@@ -374,11 +386,12 @@ impl HtmlView {
             let config: *mut Object = msg_send![class!(WKSnapshotConfiguration), new];
             // From the page's top, whichever way the view counts.
             let flipped: objc::runtime::BOOL = msg_send![webview, isFlipped];
-            let height = f64::from(height).min(bounds.size.height);
+            let from = f64::from(from).clamp(0., bounds.size.height);
+            let height = f64::from(height).min(bounds.size.height - from);
             let top = if flipped == objc::runtime::NO {
-                bounds.size.height - height
+                bounds.size.height - from - height
             } else {
-                0.
+                from
             };
             let rect = crate::appkit::NSRect::new(0., top, bounds.size.width, height);
             let _: () = msg_send![config, setRect: rect];

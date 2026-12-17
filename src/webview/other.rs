@@ -22,6 +22,16 @@ impl HtmlView {
     pub fn set_visible(&self, _visible: bool) {}
     /// GPUI's scale for the view's window: only Linux places views in pixels itself.
     pub fn set_scale(&self, _scale: f32) {}
+    /// No picture of part of the page: only the Mac's web view makes one (`snapshot_part`
+    /// there), for long emails it pictures at one pixel per point.
+    pub fn snapshot_part(
+        &self,
+        _from: f32,
+        _height: f32,
+        answer: impl Fn(Option<Vec<u8>>) + 'static,
+    ) {
+        answer(None);
+    }
 
     pub fn set_zoom(&self, _zoom: f32) {}
     pub fn set_hole(&self, _hole: Option<(f32, f32, f32, f32)>) {}

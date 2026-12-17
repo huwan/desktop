@@ -384,6 +384,16 @@ impl WpeView {
     /// Only the Mac's view draws clear over a picture (`mail_views`): here it is always
     /// drawn as it is.
     pub fn set_opaque(&self, _opaque: bool) {}
+    /// No picture of part of the page: only the Mac's web view makes one (`snapshot_part`
+    /// there), for long emails it pictures at one pixel per point.
+    pub fn snapshot_part(
+        &self,
+        _from: f32,
+        _height: f32,
+        answer: impl Fn(Option<Vec<u8>>) + 'static,
+    ) {
+        answer(None);
+    }
 
     /// No picture of the page's top for the next launch (only the Mac's view makes one).
     pub fn snapshot_top(&self, _height: f32, answer: impl Fn(Option<Vec<u8>>) + 'static) {

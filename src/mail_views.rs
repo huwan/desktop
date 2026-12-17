@@ -114,6 +114,9 @@ pub enum Event {
     Found(u64, f32),
     /// A picture of that view's email, read, at the width and height it was taken at.
     Snapshot(u64, Option<Arc<RenderImage>>, f32, f32),
+    /// A sharp picture of part of that view's email (`Band`): the picture, the email's
+    /// width and height it was taken at, and the part's top and height, in points.
+    Band(u64, Option<Arc<RenderImage>>, f32, f32, f32, f32),
     /// The process drawing that view's page has gone: it is blank until made again.
     Ended(u64),
     /// The reader asked for that view's email again (`Slot::retry`).
@@ -141,6 +144,24 @@ struct Snapshot {
     width: f32,
     height: f32,
 }
+
+/// A picture of part of a long email at the screen's pixels: the part on screen when it
+/// was taken and some of the email over and under it. Where the whole email's picture is
+/// only one pixel per point (`picture_scale`), it is drawn over that one while things
+/// move, so the text on screen stays as sharp as at rest (`reading::email_frame`).
+struct Band {
+    image: Arc<RenderImage>,
+    /// The email's width and height it was taken at.
+    width: f32,
+    height: f32,
+    /// Where the part starts in the email, and how tall it is, in points.
+    top: f32,
+    tall: f32,
+}
+
+/// The most pixels a `Band` takes (some 48 MB): on a 2x screen, a pane 1880 points wide
+/// keeps some 1600 points of its email sharp, a screen and a half.
+const MOST_BAND_PIXELS: f32 = 12_000_000.;
 
 /// The record a window's first look is kept in, in the account's store (`Kept`).
 pub const KEPT_LOOK: &str = "first-look";
@@ -237,6 +258,12 @@ pub struct Slot {
     snapping: Cell<bool>,
     /// The picture the app draws in its place while things move (`take_snapshots`).
     snapshot: std::cell::RefCell<Option<Snapshot>>,
+    /// The part of the email on screen when last placed (top and height, points), if any.
+    seen: Cell<Option<(f32, f32)>>,
+    /// A sharp picture of the part around it, for a long email (`Band`).
+    band: std::cell::RefCell<Option<Band>>,
+    /// A picture of that part is on its way.
+    band_snapping: Cell<bool>,
     /// Last time's picture of it, drawn in its place until it has loaded (`FirstLook`):
     /// the picture, the width it was taken at and how much of the email it shows.
     first_look: std::cell::RefCell<Option<(Arc<RenderImage>, f32, f32)>>,
@@ -301,9 +328,17 @@ impl Slot {
         self.height.get()
     }
 
-    /// Lets its picture go.
+    /// Lets its pictures go: the whole email's and its sharp part's.
     fn drop_snapshot(&self) {
         if let Some(old) = self.snapshot.borrow_mut().take() {
+            self.dropped.borrow_mut().push(old.image);
+        }
+        self.drop_band();
+    }
+
+    /// Lets the picture of its sharp part go.
+    fn drop_band(&self) {
+        if let Some(old) = self.band.borrow_mut().take() {
             self.dropped.borrow_mut().push(old.image);
         }
     }
@@ -410,6 +445,16 @@ impl Slot {
             .then(|| snapshot.image.clone())
     }
 
+    /// The sharp picture of part of the email as it is drawn now (its size unchanged
+    /// since), if any, with where that part starts and how tall it is, in points.
+    pub fn band(&self) -> Option<(Arc<RenderImage>, f32, f32)> {
+        let band = self.band.borrow();
+        let band = band.as_ref()?;
+        ((band.width - self.width.get()).abs() <= 0.5
+            && (band.height - self.height.get()).abs() <= 0.5)
+            .then(|| (band.image.clone(), band.top, band.tall))
+    }
+
     /// Its page is still loading or being measured, for a while at most: one that never
     /// answers does not keep the reader waiting.
     pub fn waiting(&self) -> bool {
@@ -448,6 +493,10 @@ impl Slot {
     /// its height again.
     pub fn place(&self, full: (f32, f32, f32, f32), clip: (f32, f32, f32, f32)) {
         self.view.place(full, clip);
+        // Not while its picture stands in, set aside with nothing to show.
+        if clip.2 > 0. && clip.3 > 0. {
+            self.seen.set(Some((clip.1 - full.1, clip.3)));
+        }
         self.placed.set(true);
         self.column.set(full.2);
         if (self.width.replace(full.2) - full.2).abs() > 0.5 {
@@ -727,6 +776,9 @@ impl MailViews {
                         steady_since: Cell::new(std::time::Instant::now()),
                         snapping: Cell::new(false),
                         snapshot: std::cell::RefCell::new(None),
+                        seen: Cell::new(None),
+                        band: std::cell::RefCell::new(None),
+                        band_snapping: Cell::new(false),
                         first_look: std::cell::RefCell::new(None),
                         first_under: Cell::new(None),
                         held: Cell::new(false),
@@ -937,11 +989,31 @@ impl MailViews {
                 let Some(picture) = picture else {
                     return false;
                 };
-                slot.drop_snapshot();
+                if let Some(old) = slot.snapshot.borrow_mut().take() {
+                    slot.dropped.borrow_mut().push(old.image);
+                }
                 *slot.snapshot.borrow_mut() = Some(Snapshot {
                     image: picture,
                     width,
                     height,
+                });
+                true
+            }
+            Event::Band(id, picture, width, height, top, tall) => {
+                let Some(slot) = self.slots.values().find(|s| s.id == id) else {
+                    return false;
+                };
+                slot.band_snapping.set(false);
+                let Some(picture) = picture else {
+                    return false;
+                };
+                slot.drop_band();
+                *slot.band.borrow_mut() = Some(Band {
+                    image: picture,
+                    width,
+                    height,
+                    top,
+                    tall,
                 });
                 true
             }
@@ -1016,7 +1088,9 @@ impl MailViews {
     /// one of it as it is: the app draws it in the email's place while things move
     /// (`reading::email_frame`). Not while they move, nor of emails too large to keep; at
     /// the screen's `scale` when the picture fits, else one pixel per point
-    /// (`picture_scale`).
+    /// (`picture_scale`). An email pictured at one pixel per point on a sharper screen
+    /// also gets a picture of the part of it on screen at the screen's pixels (`Band`),
+    /// taken again once it has been scrolled to another part.
     pub fn take_snapshots(&self, moving: bool, scale: f32) {
         const STEADY: std::time::Duration = std::time::Duration::from_millis(250);
         if moving || !self.shown {
@@ -1027,28 +1101,55 @@ impl MailViews {
             if !slot.open.get()
                 || !slot.placed.get()
                 || !slot.loaded.get()
-                || slot.snapping.get()
                 || height <= 0.
                 || slot.steady_since.get().elapsed() < STEADY
-                || slot.snapshot().is_some()
             {
                 continue;
             }
             let Some(per_point) = picture_scale(width, height, scale) else {
                 continue;
             };
-            slot.snapping.set(true);
+            if !slot.snapping.get() && slot.snapshot().is_none() {
+                slot.snapping.set(true);
+                let (id, tell) = (slot.id, slot.tell.clone());
+                slot.view.snapshot(per_point, move |bytes| {
+                    let tell = tell.clone();
+                    std::thread::spawn(move || {
+                        let image = bytes
+                            .as_deref()
+                            .and_then(|bytes| picture(bytes, width * per_point));
+                        // The full-size picture it was read from is let go: tens of
+                        // megabytes.
+                        drop(bytes);
+                        crate::memory::settle();
+                        let _ = tell.unbounded_send(Event::Snapshot(id, image, width, height));
+                    });
+                });
+            }
+            if !cfg!(target_os = "macos") || per_point >= scale || slot.band_snapping.get() {
+                continue;
+            }
+            let Some(seen) = slot.seen.get() else {
+                continue;
+            };
+            let Some((top, tall)) = band_for(seen, width, height, scale) else {
+                continue;
+            };
+            let current = slot.band().map(|(_, top, tall)| (top, tall));
+            if current.is_some_and(|current| band_holds(current, (top, tall), seen)) {
+                continue;
+            }
+            slot.band_snapping.set(true);
             let (id, tell) = (slot.id, slot.tell.clone());
-            slot.view.snapshot(per_point, move |bytes| {
+            slot.view.snapshot_part(top, tall, move |bytes| {
                 let tell = tell.clone();
                 std::thread::spawn(move || {
                     let image = bytes
                         .as_deref()
-                        .and_then(|bytes| picture(bytes, width * per_point));
-                    // The full-size picture it was read from is let go: tens of megabytes.
+                        .and_then(|bytes| picture(bytes, width * scale));
                     drop(bytes);
                     crate::memory::settle();
-                    let _ = tell.unbounded_send(Event::Snapshot(id, image, width, height));
+                    let _ = tell.unbounded_send(Event::Band(id, image, width, height, top, tall));
                 });
             });
         }
@@ -1320,6 +1421,29 @@ fn picture_scale(width: f32, height: f32, scale: f32) -> Option<f32> {
     }
 }
 
+/// The part of an email `width` by `height` points to keep a sharp picture of (`Band`),
+/// for `seen` (the top and height of the part on screen): as much over and under it as
+/// fits `MOST_BAND_PIXELS` at the screen's `scale`, up to half its height each way, and
+/// within the email. `None` with nothing on screen.
+fn band_for(seen: (f32, f32), width: f32, height: f32, scale: f32) -> Option<(f32, f32)> {
+    let (seen_top, seen_tall) = (seen.0.clamp(0., height), seen.1.max(0.));
+    if seen_tall <= 0. || width <= 0. {
+        return None;
+    }
+    let most = (MOST_BAND_PIXELS / (width * scale * scale)).floor();
+    let tall = (seen_tall * 2.).min(most).min(height).max(1.);
+    let top = (seen_top + seen_tall / 2. - tall / 2.).clamp(0., (height - tall).max(0.));
+    Some((top.round(), tall.round()))
+}
+
+/// Whether the sharp part `current` still does for what is on screen (`seen`), the part
+/// to take being `wanted` (`band_for`): unless the scroll took it a quarter of its margin
+/// away, it is not taken again.
+fn band_holds(current: (f32, f32), wanted: (f32, f32), seen: (f32, f32)) -> bool {
+    let slack = ((wanted.1 - seen.1) / 4.).max(1.);
+    (current.1 - wanted.1).abs() <= 1. && (current.0 - wanted.0).abs() <= slack
+}
+
 /// A message's key among the views: its thread's, and its own Message-ID, or else its
 /// place in the thread (sample mail has no ids).
 pub fn message_key(thread: &str, message_id: &str, index: usize) -> String {
@@ -1343,6 +1467,37 @@ mod tests {
         // email is left out at a height a narrower one's is taken at.
         assert!(picture_scale(760., 1500., 1.).is_some());
         assert_eq!(picture_scale(4100., 1500., 2.), None);
+    }
+
+    #[test]
+    fn a_sharp_band_covers_the_screen_and_some_around_it() {
+        // The Hang Seng notice: 920 points wide, 2200 tall, a screen of 900 shown.
+        let band = band_for((600., 900.), 920., 2200., 2.).unwrap();
+        assert!(band.0 <= 600. && band.0 + band.1 >= 1500.);
+        assert!(920. * band.1 * 4. <= MOST_BAND_PIXELS);
+        // At the top and the bottom it stays within the email.
+        assert_eq!(band_for((0., 900.), 920., 2200., 2.).unwrap().0, 0.);
+        let end = band_for((1300., 900.), 920., 2200., 2.).unwrap();
+        assert!((end.0 + end.1 - 2200.).abs() <= 1.);
+        // A very wide pane: as much as fits, around the middle of what shows.
+        let wide = band_for((500., 900.), 1880., 3000., 2.).unwrap();
+        assert!(1880. * wide.1 * 4. <= MOST_BAND_PIXELS + 1880. * 4.);
+        assert!(wide.0 <= 500. && wide.0 + wide.1 >= 1400.);
+        // Nothing on screen: none.
+        assert_eq!(band_for((0., 0.), 920., 2200., 2.), None);
+    }
+
+    #[test]
+    fn a_sharp_band_is_taken_again_only_once_scrolled_away() {
+        let seen = (600., 900.);
+        let wanted = band_for(seen, 920., 2200., 2.).unwrap();
+        assert!(band_holds(wanted, wanted, seen));
+        // A little scroll: the same part does.
+        let near = band_for((640., 900.), 920., 2200., 2.).unwrap();
+        assert!(band_holds(wanted, near, (640., 900.)));
+        // Most of a screen away: taken again.
+        let far = band_for((1200., 900.), 920., 2200., 2.).unwrap();
+        assert!(!band_holds(wanted, far, (1200., 900.)));
     }
 
     #[test]

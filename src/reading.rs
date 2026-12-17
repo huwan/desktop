@@ -5815,6 +5815,9 @@ pub(super) fn email_frame(
     // drawing, in step: the web view reaches the screen sooner than the app's frames, so
     // it would run ahead of them. Only then is it drawn.
     let picture = slot.snapshot();
+    // Over it, for a long email pictured at one pixel per point, a picture of the part on
+    // screen at the screen's pixels: the text stays sharp while it moves.
+    let band = slot.band();
     // Last time's picture of it, at launch, until it has loaded (`FirstLook`).
     let first = slot.first_look();
     let has_first = first.is_some();
@@ -5900,6 +5903,17 @@ pub(super) fn email_frame(
                         .w_full()
                         .h(px(full))
                 }))
+                .children(
+                    band.filter(|_| stand_in && !has_first)
+                        .map(|(band, top, tall)| {
+                            gpui::img(band)
+                                .absolute()
+                                .top(px(top))
+                                .left_0()
+                                .w_full()
+                                .h(px(tall))
+                        }),
+                )
                 .child({
                     // A view the app draws (Linux's WPE): drawn at the end of the frame, its
                     // input through the place it is given here.

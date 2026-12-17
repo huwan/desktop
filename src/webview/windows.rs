@@ -514,6 +514,16 @@ impl HtmlView {
     /// Clear or as it is: only the Mac's web view can be drawn clear while it paints, to
     /// show the picture under it (`mail_views`). Here it always shows.
     pub fn set_opaque(&self, _opaque: bool) {}
+    /// No picture of part of the page: only the Mac's web view makes one (`snapshot_part`
+    /// there), for long emails it pictures at one pixel per point.
+    pub fn snapshot_part(
+        &self,
+        _from: f32,
+        _height: f32,
+        answer: impl Fn(Option<Vec<u8>>) + 'static,
+    ) {
+        answer(None);
+    }
 
     /// A picture of the page's top `height` points: only the Mac's web view makes one
     /// (the picture an email opens with at the next launch). Here none, so an email opens
