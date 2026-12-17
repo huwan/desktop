@@ -1,5 +1,10 @@
 # Nimbra changelog
 
+## [Unreleased]
+
+### Fixed
+- **Long emails stay sharp while you scroll on a Retina screen.** Since 0.1.69 short emails stayed sharp as a conversation scrolled, but longer or wider ones, such as newsletters and bank statements, still turned soft until it stopped. On the Mac an email now scrolls itself instead of a picture standing in for it, so every email stays sharp. Thanks, [huwan](https://github.com/huwan).
+
 ## [0.1.70] - 2026-12-17
 
 ### New
